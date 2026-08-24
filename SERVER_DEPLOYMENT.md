@@ -140,14 +140,16 @@ Verify locally:
 
 ```bash
 curl -s http://127.0.0.1:8765/health
+curl -s http://127.0.0.1:8765/ready
 curl -s -X POST http://127.0.0.1:8765/warmup \
   -H "Authorization: Bearer YOUR_IELTS_API_TOKEN"
 ollama ps
 nvidia-smi
 ```
 
-`ollama ps` should show the model on the GPU. The warmup result should mark the
-LLM ready.
+`/ready` should report Ollama and the configured model as available. Whether the
+model is currently resident on the GPU is informational and does not affect
+readiness. Warmup is optional and only avoids a cold first response.
 
 ## 4. Move the existing Cloudflare Tunnel
 

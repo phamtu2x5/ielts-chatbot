@@ -51,6 +51,7 @@ class DirectApiTests(unittest.TestCase):
         paths = {route.path for route in main.app.routes}
         self.assertIn("/chat/stream", paths)
         self.assertIn("/health", paths)
+        self.assertIn("/ready", paths)
         self.assertIn("/warmup", paths)
         self.assertIn("/sessions/{session_id}", paths)
         self.assertNotIn("/documents/upload", paths)
@@ -95,6 +96,65 @@ class DirectApiTests(unittest.TestCase):
             )
             memory = store.read_memory(session_id)
             self.assertEqual([item["role"] for item in memory["messages"]], ["user", "assistant"])
+
+
+class ReadinessApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        main._OLLAMA_READINESS_CACHE = None
+        main._OLLAMA_READINESS_CACHE_EXPIRES_AT = 0.0
+
+    def _get_ready(self, ollama: dict[str, object]):
+        with (
+            patch.object(
+                main,
+                "_check_ollama_readiness",
+                AsyncMock(return_value=ollama),
+            ),
+            patch.object(main, "OLLAMA_READINESS_CACHE_TTL_SECONDS", 0.0),
+            TestClient(main.app) as client,
+        ):
+            return client.get("/ready")
+
+    def test_ready_when_ollama_has_configured_model(self) -> None:
+        response = self._get_ready(
+            {
+                "reachable": True,
+                "model_available": True,
+                "model_resident": False,
+                "reason": None,
+            }
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ready")
+        self.assertFalse(response.json()["model"]["resident"])
+
+    def test_unavailable_when_ollama_cannot_be_reached(self) -> None:
+        response = self._get_ready(
+            {
+                "reachable": False,
+                "model_available": False,
+                "model_resident": None,
+                "reason": "ollama_unreachable",
+            }
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["reason"], "ollama_unreachable")
+
+    def test_unavailable_when_configured_model_is_missing(self) -> None:
+        response = self._get_ready(
+            {
+                "reachable": True,
+                "model_available": False,
+                "model_resident": False,
+                "reason": "model_missing",
+            }
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["ollama"], "ok")
+        self.assertEqual(response.json()["reason"], "model_missing")
 
 
 class DirectGenerationTests(unittest.IsolatedAsyncioTestCase):

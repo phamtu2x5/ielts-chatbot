@@ -10,12 +10,14 @@ from collections import defaultdict, deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .config import settings
 from .llm import (
@@ -48,8 +50,12 @@ from .session_store import get_session_store
 
 
 logger = logging.getLogger(__name__)
+PROCESS_STARTED_AT = time.monotonic()
 LAST_WARMUP_STATUS: dict[str, Any] | None = None
 SESSION_CLEANUP_ERRORS = 0
+OLLAMA_READINESS_CACHE_TTL_SECONDS = 10.0
+_OLLAMA_READINESS_CACHE: dict[str, Any] | None = None
+_OLLAMA_READINESS_CACHE_EXPIRES_AT = 0.0
 
 
 class SlidingWindowRateLimiter:
@@ -199,6 +205,71 @@ def ollama_failure_detail(exc: Exception) -> dict[str, Any]:
     }
     if settings.debug_payloads and isinstance(exc, OllamaRequestError):
         result["ollama"] = exc.debug_detail()
+    return result
+
+
+def _ollama_endpoint(path: str) -> str:
+    parsed = urlsplit(settings.ollama_chat_api_url)
+    base_path = parsed.path.split("/api/", 1)[0].rstrip("/")
+    return urlunsplit(
+        (parsed.scheme, parsed.netloc, f"{base_path}{path}", "", "")
+    )
+
+
+def _ollama_model_names(payload: Any) -> set[str]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        return set()
+    return {
+        value
+        for model in payload["models"]
+        if isinstance(model, dict)
+        for key in ("name", "model")
+        if isinstance((value := model.get(key)), str)
+    }
+
+
+async def _check_ollama_readiness() -> dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            tags_response = await client.get(_ollama_endpoint("/api/tags"))
+            tags_response.raise_for_status()
+            model_available = OLLAMA_MODEL in _ollama_model_names(tags_response.json())
+
+            model_resident: bool | None = None
+            try:
+                ps_response = await client.get(_ollama_endpoint("/api/ps"))
+                ps_response.raise_for_status()
+                model_resident = OLLAMA_MODEL in _ollama_model_names(ps_response.json())
+            except (httpx.HTTPError, ValueError):
+                pass
+    except (httpx.HTTPError, ValueError):
+        return {
+            "reachable": False,
+            "model_available": False,
+            "model_resident": None,
+            "reason": "ollama_unreachable",
+        }
+
+    return {
+        "reachable": True,
+        "model_available": model_available,
+        "model_resident": model_resident,
+        "reason": None if model_available else "model_missing",
+    }
+
+
+async def _cached_ollama_readiness() -> dict[str, Any]:
+    global _OLLAMA_READINESS_CACHE, _OLLAMA_READINESS_CACHE_EXPIRES_AT
+    now = time.monotonic()
+    if (
+        _OLLAMA_READINESS_CACHE is not None
+        and now < _OLLAMA_READINESS_CACHE_EXPIRES_AT
+    ):
+        return _OLLAMA_READINESS_CACHE
+
+    result = await _check_ollama_readiness()
+    _OLLAMA_READINESS_CACHE = result
+    _OLLAMA_READINESS_CACHE_EXPIRES_AT = now + OLLAMA_READINESS_CACHE_TTL_SECONDS
     return result
 
 
@@ -493,6 +564,30 @@ async def health() -> dict[str, Any]:
         "sessions_cleaned_total": stats["cleaned_sessions"],
         "session_cleanup_errors": SESSION_CLEANUP_ERRORS,
     }
+
+
+@app.get("/ready")
+async def ready() -> JSONResponse:
+    stats = get_session_store().runtime_stats()
+    ollama = await _cached_ollama_readiness()
+    is_ready = bool(ollama["reachable"] and ollama["model_available"])
+    payload = {
+        "status": "ready" if is_ready else "unavailable",
+        "backend": "ok",
+        "ollama": "ok" if ollama["reachable"] else "unavailable",
+        "model": {
+            "available": ollama["model_available"],
+            "resident": ollama["model_resident"],
+        },
+        "reason": ollama["reason"],
+        "mode": "direct_only",
+        "uptime_seconds": int(time.monotonic() - PROCESS_STARTED_AT),
+        "sessions_active": stats["active_sessions"],
+        "sessions_in_flight": stats["in_flight_sessions"],
+        "sessions_cleaned_total": stats["cleaned_sessions"],
+        "session_cleanup_errors": SESSION_CLEANUP_ERRORS,
+    }
+    return JSONResponse(payload, status_code=200 if is_ready else 503)
 
 
 @app.get("/admin/stats", dependencies=[Depends(require_api_auth)])

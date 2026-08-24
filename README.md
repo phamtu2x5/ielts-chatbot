@@ -28,6 +28,7 @@ process.
 ## API
 
 - `GET /health`
+- `GET /ready` (lightweight Ollama and configured-model readiness)
 - `GET /admin/stats` (Bearer token)
 - `POST /warmup` (Bearer token)
 - `POST /chat/stream` (Bearer token, NDJSON streaming)
@@ -62,6 +63,7 @@ Verify:
 
 ```bash
 curl -s http://127.0.0.1:8765/health
+curl -s http://127.0.0.1:8765/ready
 python3 -m compileall -q backend/app
 PYTHONPATH=backend python3 -m unittest discover -s backend/tests -v
 ```
