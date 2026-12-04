@@ -407,6 +407,18 @@ def generation_fallback(message: str) -> str:
     return "Bạn muốn mình hỗ trợ nội dung gì? Hãy mô tả yêu cầu cụ thể hơn nhé."
 
 
+def missing_source_clarification(message: str) -> str:
+    if conversation_language(message) == "English":
+        return (
+            "I do not see the topic, passage, or essay you are referring to in this conversation. "
+            "Please paste it here so I can help."
+        )
+    return (
+        "Hiện chưa có đề bài, đoạn văn hoặc bài viết mà bạn nhắc tới trong phiên trò chuyện này. "
+        "Bạn vui lòng gửi kèm nội dung cụ thể để mình hỗ trợ nhé."
+    )
+
+
 def _select_complete_candidate(
     first: str,
     retry: str,
@@ -437,7 +449,10 @@ async def generate_direct_answer(req: ChatRequest) -> tuple[str, dict[str, Any]]
         )
         direct_source_available = source_decision.source == "available"
         if not direct_source_available:
-            previous_answer_source = "none"
+            if settings.debug_payloads:
+                debug["source_sufficiency"] = source_decision.to_debug()
+                debug["endpoint"] = "missing_source_clarification"
+            return missing_source_clarification(req.message), debug
         if settings.debug_payloads:
             debug["source_sufficiency"] = source_decision.to_debug()
 
@@ -473,18 +488,29 @@ async def generate_direct_answer(req: ChatRequest) -> tuple[str, dict[str, Any]]
             "role_continuation",
         }:
             raise
-        answer = await query_ollama(
-            direct_answer_prompt(
-                req.message,
-                req.conversation_history,
-                user_profile_context(req),
-                previous_answer_source=previous_answer_source,
-                output_contract=output_contract,
-            ),
-            temperature=settings.ollama_direct_temperature,
-            max_attempts=1,
-        )
-        endpoint = "generate_fallback"
+        try:
+            answer = await query_ollama(
+                direct_answer_prompt(
+                    req.message,
+                    req.conversation_history,
+                    user_profile_context(req),
+                    previous_answer_source=previous_answer_source,
+                    output_contract=output_contract,
+                ),
+                temperature=settings.ollama_direct_temperature,
+                max_attempts=1,
+            )
+            endpoint = "generate_fallback"
+        except OllamaRequestError as fallback_exc:
+            if fallback_exc.kind == "prompt_echo":
+                answer = (
+                    missing_source_clarification(req.message)
+                    if previous_answer_source == "none"
+                    else generation_fallback(req.message)
+                )
+                endpoint = "prompt_echo_fallback"
+            else:
+                raise
         response_debug["fallback_reason"] = exc.kind
 
     first_incomplete = response_debug.get("done_reason") == "length"

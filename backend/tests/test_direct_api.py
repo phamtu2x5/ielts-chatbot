@@ -12,7 +12,11 @@ from app.config import AppSettings
 from app.llm import (
     DirectSourceDecision,
     UserFactExtractionDecision,
+    clean_response,
     direct_answer_instructions,
+    looks_like_prompt_echo,
+    response_output_contract,
+    response_output_issues,
 )
 from app.session_store import SessionStore
 
@@ -237,7 +241,50 @@ class DirectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         instructions = "\n".join(direct_answer_instructions())
         self.assertIn("Task Response", instructions)
-        self.assertIn("Reading 60 minutes (40 questions", instructions)
+        self.assertIn("60 phút", instructions)
+        self.assertIn("40 câu", instructions)
+
+    def test_clean_response_strips_html_lists_and_detects_prompt_echo(self) -> None:
+        raw_table = "| Kỹ năng | Chi tiết |\n|---|---|\n| Listening | <ul><li>Section 1</li><li>Section 2</li></ul> |"
+        cleaned = clean_response(raw_table)
+        self.assertNotIn("<ul>", cleaned)
+        self.assertNotIn("<li>", cleaned)
+        self.assertIn("Section 1; Section 2", cleaned)
+
+        system_prompt = "\n".join(direct_answer_instructions())
+        self.assertTrue(looks_like_prompt_echo(system_prompt[:300], system_prompt))
+
+        contract = response_output_contract(
+            "Giải thích sự khác nhau giữa Academic và General.",
+            "direct",
+            allow_solution=True,
+        )
+        self.assertEqual(contract.language, "Vietnamese")
+        issues = response_output_issues(
+            "In IELTS Writing Task 1, you should not include personal opinions beyond the chart.",
+            contract,
+        )
+        self.assertTrue(any("instead of Vietnamese" in issue for issue in issues))
+
+    async def test_missing_writing_source_returns_concise_clarification(self) -> None:
+        request = main.ChatRequest(
+            session_id=uuid4(),
+            message="Viết đoạn thân bài thứ 2 nối tiếp vào bài luận tôi vừa viết.",
+        )
+        missing = DirectSourceDecision(
+            source="missing",
+            attempts=1,
+            duration_seconds=0.01,
+            raw_output_preview='{"source":"missing"}',
+        )
+        with (
+            patch.object(main, "classify_direct_source", AsyncMock(return_value=missing)),
+            patch.object(main, "query_ollama_chat", AsyncMock()) as chat,
+        ):
+            answer, _ = await main.generate_direct_answer(request)
+
+        self.assertIn("chưa có", answer.lower())
+        self.assertEqual(chat.await_count, 0)
 
 
 if __name__ == "__main__":
