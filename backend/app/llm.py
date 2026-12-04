@@ -24,6 +24,7 @@ OLLAMA_NUM_PREDICT = settings.ollama_num_predict
 
 ASSISTANT_STYLE = """You are an IELTS preparation assistant for Vietnamese learners.
 Default to Vietnamese unless the user clearly asks for another language or is practicing an English answer.
+If the user asks to answer in English (even if the prompt mixes Vietnamese instructions and an English question), answer the full request directly in English without refusing.
 Write in a concise, neutral, and coherent tutoring style.
 Lead with the requested answer or result. Add evidence and brief reasoning only after it.
 Do not restate the user's question unless needed for clarity.
@@ -35,6 +36,14 @@ Use Markdown tables when the user asks for a schedule, comparison, rubric, or ot
 Keep Markdown tables simple: no nested bullet lists, no HTML, and no multi-paragraph content inside table cells.
 Never output raw HTML tags such as <ul>, <li>, <br>, or <table>; use Markdown instead.
 Do not add emojis, generic encouragement, or invitations to ask another question."""
+
+
+IELTS_EXAM_FACTS = """Accurate IELTS reference facts (never contradict these):
+- Timing & questions: Listening ~30 minutes (40 questions, 4 sections/parts); Reading 60 minutes (40 questions, 3 passages/sections); Writing 60 minutes (2 tasks: Task 1 >= 150 words, Task 2 >= 250 words); Speaking 11-14 minutes (3 parts).
+- Academic vs General Training: Listening and Speaking are identical; Reading and Writing differ (Academic Task 1 describes visuals/processes; General Training Task 1 is a letter). Both use band 0-9 in 0.5 steps and have 40 Reading questions.
+- Criteria (25% each): Writing Task 1 uses Task Achievement; Writing Task 2 uses Task Response (not Task Achievement); both share Coherence & Cohesion, Lexical Resource, Grammatical Range & Accuracy. Speaking uses Fluency & Coherence, Lexical Resource, Grammatical Range & Accuracy, Pronunciation.
+- Band rounding: average of 4 skills rounded to nearest 0.5 (.25 rounds up to .5, e.g. 6.25 -> 6.5; .75 rounds up to next whole band, e.g. 6.75 -> 7.0).
+- Academic Reading reference bands (approximate): 39-40 = 9.0; 37-38 = 8.5; 35-36 = 8.0; 33-34 = 7.5; 30-32 = 7.0; 27-29 = 6.5; 23-26 = 6.0."""
 
 
 CONVERSATION_ROLE_PREFIX_RE = re.compile(
@@ -193,6 +202,12 @@ WRITING_META_RE = re.compile(
     r"below\s+is\s+(?:the|a)\s+(?:revised\s+)?(?:answer|essay|report)|"
     r"đây\s+là\s+(?:bài|bản|đoạn)|dưới\s+đây\s+là\s+(?:bài|bản|đoạn)|"
     r"(?:word\s+count|số\s+từ)\s*[:=-])",
+    re.IGNORECASE,
+)
+
+
+LANGUAGE_REFUSAL_RE = re.compile(
+    r"\bi(?:'m| am)\s+sorry,\s+but\s+i\s+can\s+only\s+respond\s+in\s+english\b",
     re.IGNORECASE,
 )
 
@@ -634,6 +649,8 @@ def response_output_issues(text: str, contract: ResponseOutputContract) -> list[
     issues: list[str] = []
     if conversation_role_prefix(text):
         issues.append("The response starts with a conversation role prefix.")
+    if LANGUAGE_REFUSAL_RE.search(text):
+        issues.append("The response falsely refused an explicit language request.")
     if has_malformed_markdown_table(text):
         issues.append(
             "The response contains a malformed Markdown table: use one header row, "
@@ -838,9 +855,10 @@ def _markdown_row_cells(row: str) -> list[str]:
     ]
 
 
-def response_output_penalty(text: str, contract: ResponseOutputContract) -> tuple[int, int, int, int]:
+def response_output_penalty(text: str, contract: ResponseOutputContract) -> tuple[int, int, int, int, int]:
     issues = response_output_issues(text, contract)
     return (
+        int(any("falsely refused" in issue for issue in issues)),
         int(any("malformed Markdown table" in issue for issue in issues)),
         int(any("conversation role prefix" in issue for issue in issues)),
         int(any("plan" in issue.lower() for issue in issues)),
@@ -1404,19 +1422,21 @@ async def classify_direct_source(
 def direct_answer_instructions() -> list[str]:
     return [
         ASSISTANT_STYLE,
+        IELTS_EXAM_FACTS,
         "Answer this request from general knowledge and the current conversation.",
         "Be concise in wording, but complete in substance. Do not shorten an answer by omitting actionable detail.",
         "Adapt depth and format to the task instead of always being brief:",
         "- Greetings and simple confirmations: answer in one or two natural sentences.",
+        "- Objective questions (multiple-choice A/B/C/D, TRUE/FALSE/NOT GIVEN, YES/NO/NOT GIVEN, error identification): verify that your chosen label matches your reasoning and state the exact final label clearly (e.g., 'Đáp án: ...').",
         "- Tips: provide the requested number of actionable tips; for each tip include the action, why it helps, and a concrete practice routine or example.",
         "- Study plans or schedules: state any necessary assumptions briefly, then use a practical Markdown table with period, goals, activities, time allocation, and progress checks. Cover the full requested timeline without gaps; use weekly or two-week phases for multi-month plans and add a reusable weekly routine after the table.",
         "- In Markdown tables, keep every row on exactly one physical line. Separate multiple activities inside a cell with semicolons; never use bullets or line breaks inside a cell.",
         "- For time-limited plans, make the activities add up to the user's stated daily or weekly limit and do not duplicate or skip periods.",
         "- Never prefix the answer with User:, Assistant:, or System:, and never repeat the user's message as the answer.",
         "- Explanations and strategies: give a clear sequence, examples, and common mistakes when relevant.",
-        "- Follow the user's requested language, count, duration, and format exactly.",
+        "- Follow the user's requested language, count, duration, and format exactly. Never refuse an English-language request with a policy apology.",
         "Do not invent personal details or claim access to material that is absent from the conversation.",
-        "If the request depends on a topic, prompt, text, answer, or other task source that is not actually present in the current message or previous conversation, ask for that missing source briefly. Never invent or substitute the missing source.",
+        "If the request depends on a missing topic, prompt, passage, question, answer, or essay that is not present in the current message or previous conversation, respond with ONLY 1-2 brief sentences asking the user to provide that missing source—do not write a long general explanation first and never invent or substitute the missing source.",
         "Make reasonable assumptions only for secondary personal or planning details, label them briefly, and never use assumptions to replace missing task content.",
     ]
 

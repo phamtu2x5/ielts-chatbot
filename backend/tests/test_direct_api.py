@@ -8,7 +8,12 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from app import main
-from app.llm import DirectSourceDecision, UserFactExtractionDecision
+from app.config import AppSettings
+from app.llm import (
+    DirectSourceDecision,
+    UserFactExtractionDecision,
+    direct_answer_instructions,
+)
 from app.session_store import SessionStore
 
 
@@ -198,6 +203,41 @@ class DirectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(answer, valid)
         self.assertEqual(chat.await_count, 2)
+
+    async def test_false_language_refusal_triggers_retry_and_recovery(self) -> None:
+        request = main.ChatRequest(
+            session_id=uuid4(),
+            message=(
+                "Trả lời hoàn toàn bằng tiếng Anh: Explain three common mistakes "
+                "Vietnamese learners make in IELTS Writing Task 2."
+            ),
+        )
+        false_refusal = (
+            "I'm sorry, but I can only respond in English when you specifically ask for it."
+        )
+        valid_answer = (
+            "Three common mistakes include weak thesis statements, informal vocabulary, "
+            "and subject-verb agreement errors."
+        )
+        with patch.object(
+            main,
+            "query_ollama_chat",
+            AsyncMock(side_effect=[false_refusal, valid_answer]),
+        ) as chat:
+            answer, _ = await main.generate_direct_answer(request)
+
+        self.assertEqual(answer, valid_answer)
+        self.assertEqual(chat.await_count, 2)
+
+    def test_runtime_defaults_and_exam_facts_prompt(self) -> None:
+        with patch.dict("os.environ", {}, clear=True):
+            defaults = AppSettings()
+        self.assertEqual(defaults.ollama_direct_temperature, 0.15)
+        self.assertEqual(defaults.chat_max_concurrency, 4)
+
+        instructions = "\n".join(direct_answer_instructions())
+        self.assertIn("Task Response", instructions)
+        self.assertIn("Reading 60 minutes (40 questions", instructions)
 
 
 if __name__ == "__main__":

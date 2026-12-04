@@ -73,7 +73,7 @@ class AppSettings:
         default_factory=lambda: int(os.getenv("OLLAMA_CLASSIFIER_SEED", "42"))
     )
     ollama_direct_temperature: float = field(
-        default_factory=lambda: float(os.getenv("OLLAMA_DIRECT_TEMPERATURE", "0.3"))
+        default_factory=lambda: float(os.getenv("OLLAMA_DIRECT_TEMPERATURE", "0.15"))
     )
     history_message_chars: int = field(
         default_factory=lambda: int(os.getenv("HISTORY_MESSAGE_CHARS", "600"))
@@ -95,7 +95,7 @@ class AppSettings:
         default_factory=lambda: int(os.getenv("CHAT_RATE_WINDOW_SECONDS", "60"))
     )
     chat_max_concurrency: int = field(
-        default_factory=lambda: int(os.getenv("CHAT_MAX_CONCURRENCY", "2"))
+        default_factory=lambda: int(os.getenv("CHAT_MAX_CONCURRENCY", "4"))
     )
     warmup_llm: bool = field(default_factory=lambda: _env_bool("WARMUP_LLM", True))
 

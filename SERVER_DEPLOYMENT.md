@@ -106,10 +106,10 @@ sudo systemctl daemon-reload
 sudo systemctl restart ollama
 ```
 
-The override keeps the single production model loaded, uses one inference
-request at a time to protect 12 GB VRAM, enables Flash Attention and uses a
-q8 K/V cache. FastAPI may accept two chat requests; Ollama queues the second
-instead of allocating a second 4K context concurrently.
+The override keeps the single production model loaded, uses up to two concurrent
+inference requests to balance latency and 12 GB VRAM, enables Flash Attention
+and uses a q8 K/V cache. FastAPI may accept up to four chat requests; Ollama
+queues extra requests instead of exhausting VRAM.
 
 Create the Python environment:
 
