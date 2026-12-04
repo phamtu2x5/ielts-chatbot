@@ -437,12 +437,42 @@ def _select_complete_candidate(
     return first
 
 
+def _has_inline_source_text(message: str) -> bool:
+    for quoted in re.findall(r"['\"“”]([^'\"“”]{30,})['\"“”]", message):
+        if len(quoted.split()) >= 12:
+            return True
+    if ":" in message:
+        after_colon = message.split(":", 1)[1].strip()
+        if len(after_colon.split()) >= 15:
+            return True
+    return False
+
+
+_MISSING_PRIOR_REF_RE = re.compile(
+    r"(?:ở\s+trên|vừa\s+(?:gửi|nói|nhắc|viết)|trước\s+đó|tin\s+nhắn\s+trước|"
+    r"bài\s+(?:viết|luận|đọc)\s+(?:của\s+tôi|trên|đó)|đoạn\s+văn\s+(?:trên|vừa)|"
+    r"\b(?:above|previous\s+(?:message|paragraph|text|essay)|just\s+sent)\b)",
+    re.I,
+)
+
+
 async def generate_direct_answer(req: ChatRequest) -> tuple[str, dict[str, Any]]:
     debug: dict[str, Any] = {}
     previous_answer_source = direct_conversation_source(req)
+    has_inline_source = _has_inline_source_text(req.message)
+    if (
+        previous_answer_source == "none"
+        and not req.conversation_history
+        and not has_inline_source
+        and _MISSING_PRIOR_REF_RE.search(req.message)
+    ):
+        if settings.debug_payloads:
+            debug["endpoint"] = "missing_prior_reference_clarification"
+        return missing_source_clarification(req.message), debug
+
     direct_writing = is_direct_writing_request(req.message)
     direct_source_available = True
-    if direct_writing:
+    if direct_writing and not has_inline_source:
         source_decision = await classify_direct_source(
             req.message,
             req.conversation_history,

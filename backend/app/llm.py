@@ -948,14 +948,18 @@ def looks_like_prompt_echo(text: str, prompt: str) -> bool:
         return False
     if cleaned_prompt and cleaned_text.startswith(cleaned_prompt[:120]):
         return True
-    prompt_markers = [
+    unique_internal_markers = (
         "you are an ielts preparation assistant for vietnamese learners",
-        "default to vietnamese unless the user clearly asks",
-        "thông tin chuẩn về kỳ thi ielts",
+        "thông tin chuẩn về kỳ thi ielts (luôn tuân thủ chính xác)",
         "trusted conversation source:",
         "clarification language:",
         "answer this request from general knowledge and the current conversation",
         "you must answer using only the study material context below",
+    )
+    if any(marker in cleaned_text for marker in unique_internal_markers):
+        return True
+    prompt_markers = [
+        "default to vietnamese unless the user clearly asks",
         "study material context:",
         "generation policy:",
         "previous conversation:",

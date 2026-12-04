@@ -253,6 +253,12 @@ class DirectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         system_prompt = "\n".join(direct_answer_instructions())
         self.assertTrue(looks_like_prompt_echo(system_prompt[:300], system_prompt))
+        self.assertTrue(
+            looks_like_prompt_echo(
+                "Thông tin chuẩn về kỳ thi IELTS (luôn tuân thủ chính xác): Listening ~30 phút",
+                system_prompt,
+            )
+        )
 
         contract = response_output_contract(
             "Giải thích sự khác nhau giữa Academic và General.",
@@ -285,6 +291,29 @@ class DirectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("chưa có", answer.lower())
         self.assertEqual(chat.await_count, 0)
+
+    async def test_inline_quoted_essay_skips_missing_source_rejection(self) -> None:
+        request = main.ChatRequest(
+            session_id=uuid4(),
+            message=(
+                "Chấm điểm và nhận xét chi tiết đoạn văn Task 2 sau, đồng thời viết lại:\n"
+                "'In my opinion, studying abroad is good for young people because they can "
+                "learn new culture and become independent, though it costs a lot of money.'"
+            ),
+        )
+        with (
+            patch.object(main, "classify_direct_source", AsyncMock()) as classifier,
+            patch.object(
+                main,
+                "query_ollama_chat",
+                AsyncMock(return_value="Nhận xét chi tiết theo 4 tiêu chí IELTS."),
+            ) as chat,
+        ):
+            answer, _ = await main.generate_direct_answer(request)
+
+        self.assertEqual(classifier.await_count, 0)
+        self.assertEqual(chat.await_count, 1)
+        self.assertIn("Nhận xét", answer)
 
 
 if __name__ == "__main__":
