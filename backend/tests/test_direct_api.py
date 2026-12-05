@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import unittest
@@ -237,7 +238,7 @@ class DirectGenerationTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict("os.environ", {}, clear=True):
             defaults = AppSettings()
         self.assertEqual(defaults.ollama_direct_temperature, 0.15)
-        self.assertEqual(defaults.chat_max_concurrency, 4)
+        self.assertEqual(defaults.chat_max_concurrency, 8)
 
         instructions = "\n".join(direct_answer_instructions())
         self.assertIn("Task Response", instructions)
@@ -314,6 +315,88 @@ class DirectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(classifier.await_count, 0)
         self.assertEqual(chat.await_count, 1)
         self.assertIn("Nhận xét", answer)
+
+
+class ChatStreamConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_stream_emits_heartbeats_and_releases_slot_before_streaming(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = SessionStore(Path(temp_dir), 5, 30)
+            sem = asyncio.Semaphore(1)
+            await sem.acquire()
+
+            lock_states_during_generation: list[bool] = []
+            lock_states_during_streaming: list[bool] = []
+
+            async def release_queue_soon() -> None:
+                await asyncio.sleep(0.05)
+                sem.release()
+
+            async def slow_answer(_req: main.ChatRequest) -> tuple[str, dict[str, object]]:
+                lock_states_during_generation.append(sem.locked())
+                await asyncio.sleep(0.05)
+                return ("Câu trả lời hoàn chỉnh.", {})
+
+            async def inspect_chunks(
+                text: str, *, include_tokens: bool = True
+            ):
+                lock_states_during_streaming.append(sem.locked())
+                yield main.stream_event("token", token=text)
+
+            no_facts = UserFactExtractionDecision(
+                facts=(),
+                attempted=False,
+                attempts=0,
+                duration_seconds=0.0,
+                raw_output_preview="",
+            )
+            req = main.ChatRequest(session_id=uuid4(), message="xin chào")
+            releaser = asyncio.create_task(release_queue_soon())
+            try:
+                with (
+                    patch.object(main, "CHAT_CONCURRENCY", sem),
+                    patch.object(main, "STREAM_HEARTBEAT_SECONDS", 0.02),
+                    patch.object(main, "get_session_store", return_value=store),
+                    patch.object(
+                        main,
+                        "extract_user_facts",
+                        AsyncMock(return_value=no_facts),
+                    ),
+                    patch.object(
+                        main,
+                        "generate_direct_answer",
+                        side_effect=slow_answer,
+                    ),
+                    patch.object(
+                        main,
+                        "buffered_response_chunks",
+                        side_effect=inspect_chunks,
+                    ),
+                ):
+                    response = await main.chat_stream(req)
+                    events = [
+                        json.loads(line) async for line in response.body_iterator
+                    ]
+            finally:
+                await releaser
+
+            status_messages = [
+                event["message"]
+                for event in events
+                if event.get("type") == "status"
+            ]
+            self.assertGreaterEqual(
+                status_messages.count(
+                    "Hệ thống đang xử lý lượt khác, vui lòng chờ..."
+                ),
+                2,
+            )
+            self.assertIn("Đang soạn câu trả lời...", status_messages)
+            self.assertEqual(lock_states_during_generation, [True])
+            self.assertEqual(lock_states_during_streaming, [False])
+            self.assertFalse(sem.locked())
+            self.assertEqual(events[-1]["type"], "done")
 
 
 if __name__ == "__main__":

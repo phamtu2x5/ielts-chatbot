@@ -273,7 +273,7 @@ async def _cached_ollama_readiness() -> dict[str, Any]:
     return result
 
 
-def response_chunks(text: str, size: int = 16) -> list[str]:
+def response_chunks(text: str, size: int = 32) -> list[str]:
     if not text:
         return [""]
     chunks: list[str] = []
@@ -294,12 +294,12 @@ def response_chunks(text: str, size: int = 16) -> list[str]:
 
 
 def response_chunk_delay(chunk: str) -> float:
-    delay = min(0.12, max(0.035, len(chunk) / 190))
+    delay = min(0.035, max(0.01, len(chunk) / 900))
     visible = chunk.rstrip()
     if visible.endswith((".", "!", "?")):
-        delay += 0.035
+        delay += 0.01
     elif visible.endswith((":", ";")) or "\n\n" in chunk:
-        delay += 0.02
+        delay += 0.005
     return delay
 
 
@@ -686,6 +686,9 @@ async def warmup() -> dict[str, Any]:
     }
 
 
+STREAM_HEARTBEAT_SECONDS = 15.0
+
+
 @app.post(
     "/chat/stream",
     dependencies=[Depends(require_api_auth), Depends(enforce_chat_rate)],
@@ -693,12 +696,37 @@ async def warmup() -> dict[str, Any]:
 async def chat_stream(req: ChatRequest) -> StreamingResponse:
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Vui lòng nhập nội dung câu hỏi")
-    await CHAT_CONCURRENCY.acquire()
 
     async def generate() -> AsyncIterator[str]:
         store = get_session_store()
         operation_started = False
+        concurrency_held = False
         try:
+            if CHAT_CONCURRENCY.locked():
+                yield stream_event(
+                    "status",
+                    message="Hệ thống đang xử lý lượt khác, vui lòng chờ...",
+                )
+            acq_task = asyncio.create_task(CHAT_CONCURRENCY.acquire())
+            try:
+                while not acq_task.done():
+                    await asyncio.wait({acq_task}, timeout=STREAM_HEARTBEAT_SECONDS)
+                    if not acq_task.done():
+                        yield stream_event(
+                            "status",
+                            message="Hệ thống đang xử lý lượt khác, vui lòng chờ...",
+                        )
+                await acq_task
+                concurrency_held = True
+            except BaseException:
+                if not acq_task.done():
+                    acq_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await acq_task
+                elif not acq_task.cancelled() and acq_task.exception() is None:
+                    CHAT_CONCURRENCY.release()
+                raise
+
             async with SESSION_CHAT_LOCKS.hold(req.session_id):
                 await run_in_threadpool(store.begin_operation, req.session_id)
                 operation_started = True
@@ -714,7 +742,23 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                     conversation_state=None,
                 )
                 yield stream_event("status", message="Đang soạn câu trả lời...")
-                answer, generation_debug = await generate_direct_answer(active_req)
+                gen_task = asyncio.create_task(generate_direct_answer(active_req))
+                try:
+                    while not gen_task.done():
+                        await asyncio.wait({gen_task}, timeout=STREAM_HEARTBEAT_SECONDS)
+                        if not gen_task.done():
+                            yield stream_event("status", message="Đang soạn câu trả lời...")
+                    answer, generation_debug = await gen_task
+                finally:
+                    if not gen_task.done():
+                        gen_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await gen_task
+
+                if concurrency_held:
+                    CHAT_CONCURRENCY.release()
+                    concurrency_held = False
+
                 delivered: list[str] = []
                 async for token in buffered_response_chunks(answer):
                     delivered.append(token)
@@ -752,7 +796,8 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 if operation_started:
                     await run_in_threadpool(store.end_operation, req.session_id)
             finally:
-                CHAT_CONCURRENCY.release()
+                if concurrency_held:
+                    CHAT_CONCURRENCY.release()
 
     return StreamingResponse(
         generate(),

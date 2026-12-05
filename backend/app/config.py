@@ -95,7 +95,7 @@ class AppSettings:
         default_factory=lambda: int(os.getenv("CHAT_RATE_WINDOW_SECONDS", "60"))
     )
     chat_max_concurrency: int = field(
-        default_factory=lambda: int(os.getenv("CHAT_MAX_CONCURRENCY", "4"))
+        default_factory=lambda: int(os.getenv("CHAT_MAX_CONCURRENCY", "8"))
     )
     warmup_llm: bool = field(default_factory=lambda: _env_bool("WARMUP_LLM", True))
 
